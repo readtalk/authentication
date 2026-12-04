@@ -371,13 +371,6 @@ app.all('/chats/*', async (c) => {
 	}
 });
 
-// --- /call/* : MODE MEETS (SFU / Mirror) ---
-// Penjaga dalem cuma cek KTP (Bearer token dari OpenAuth).
-// Nggak ada lagi cabang P2P accept/decline/end/signal, nggak ada lagi
-// lookup callInfo ke DATA_DO, nggak ada lagi forward ke ROOM_DO.
-// Semua /call/* langsung ke CallHandler -> Cloudflare Calls.
-// app/call/page -> FAB -> PanelCall (mutual) -> MirrorOverlay
-// (session/tracks/renegotiate) tetep jalan, karena pintu /call/* nya masih ada.
 app.all('/call/*', async (c) => {
 	const authHeader = c.req.header("Authorization");
 	if (!authHeader || !authHeader.startsWith("Bearer ")) {
