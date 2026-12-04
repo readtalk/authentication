@@ -3,11 +3,6 @@ import { cors } from "hono/cors";
 import { DurableObject } from "cloudflare:workers";
 import { Browsable } from "@outerbase/browsable-durable-object";
 
-// Authentication Durable Object.
-// Meets mode: this object only handles identity sync, online presence,
-// and chat membership. It does NOT handle calls.
-// Calls live in the CallHandler (SFU) behind /call/session + /call/tracks.
-// There is no ringing, no accept / decline, no missed call, no alarm here.
 @Browsable()
 export class Authentication extends DurableObject {
   private app: Hono = new Hono();
@@ -23,8 +18,6 @@ export class Authentication extends DurableObject {
   }
 
   private async setup() {
-    // Users synced from the auth provider (D1 -> DO key id).
-    // Chats and chat membership. Nothing call-related.
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS user_id (
         id TEXT PRIMARY KEY
@@ -41,14 +34,13 @@ export class Authentication extends DurableObject {
         chat_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
         created_at INTEGER DEFAULT (unixepoch()),
+        role TEXT DEFAULT 'member',
         UNIQUE(chat_id, user_id)
       );
     `);
     this.setupRoutes();
   }
 
-  // Register a user id synced from the auth provider.
-  // Called once per user after sign-in. Idempotent.
   public async syncUserId(id: string) {
     this.sql.exec(`INSERT OR IGNORE INTO user_id (id) VALUES (?)`, id);
     return { success: true };
@@ -57,13 +49,11 @@ export class Authentication extends DurableObject {
   private setupRoutes() {
     this.app.use('*', cors());
 
-    // Online users = currently connected sockets.
     this.app.get('/users/online', async (c) => {
       const onlineUserIds = Array.from(this.connections.keys());
       return c.json({ success: true, onlineUsers: onlineUserIds });
     });
 
-    // Chats the requesting user belongs to.
     this.app.get('/chats', async (c) => {
       const userId = c.req.header('X-User-Id');
       if (!userId) return c.json({ success: false, error: 'No user ID' }, 401);
@@ -83,12 +73,12 @@ export class Authentication extends DurableObject {
       return c.json({ success: true, chats: formatted });
     });
 
-    // Create a chat. Private 1-1 chats reuse the existing chat if one exists.
     this.app.post('/chats', async (c) => {
       const userId = c.req.header('X-User-Id');
       if (!userId) return c.json({ success: false, error: 'No user ID' }, 401);
       const { name, description, is_private, member_ids } = await c.req.json();
       if (!name?.trim()) return c.json({ success: false, error: 'Chat name is required' }, 400);
+      
       if (is_private && member_ids && member_ids.length === 1) {
         const targetUserId = member_ids[0];
         const existingChat = this.sql.exec(`
@@ -101,19 +91,24 @@ export class Authentication extends DurableObject {
           return c.json({ success: true, chat_id: existingChat[0].id, existing: true });
         }
       }
+      
       const chatId = crypto.randomUUID();
       this.sql.exec(
         `INSERT INTO chat (id, name, description, is_private) VALUES (?, ?, ?, ?)`,
         chatId, name, description || null, is_private ? 1 : 0
       );
+      
+      // Pembuat chat otomatis jadi admin
       this.sql.exec(
-        `INSERT INTO chat_user (id, chat_id, user_id) VALUES (?, ?, ?)`,
+        `INSERT INTO chat_user (id, chat_id, user_id, role) VALUES (?, ?, ?, 'admin')`,
         crypto.randomUUID(), chatId, userId
       );
+      
       if (member_ids && Array.isArray(member_ids)) {
         for (const mid of member_ids.filter((id: string) => id !== userId)) {
+          // Member lain otomatis jadi member
           this.sql.exec(
-            `INSERT OR IGNORE INTO chat_user (id, chat_id, user_id) VALUES (?, ?, ?)`,
+            `INSERT OR IGNORE INTO chat_user (id, chat_id, user_id, role) VALUES (?, ?, ?, 'member')`,
             crypto.randomUUID(), chatId, mid
           );
         }
@@ -122,8 +117,6 @@ export class Authentication extends DurableObject {
     });
   }
 
-  // Broadcast a chat message to every member of the chat.
-  // Meets mode: only NEW_MESSAGE goes through here. No CALL_* types.
   public async notify(chatId: string, message: any) {
     const users = this.sql.exec(
       `SELECT user_id FROM chat_user WHERE chat_id = ?`,
@@ -151,14 +144,9 @@ export class Authentication extends DurableObject {
     this.connections.set(userId, server);
     await this.broadcastUserPresence(userId, true);
     server.accept();
-    // Meets mode: this socket only receives presence + NEW_MESSAGE.
-    // It never handles call signalling. No REJECT_CALL / CANCEL_CALL /
-    // ACCEPT_CALL handlers here. Calls are HTTP to the SFU, not WS here.
     server.addEventListener('message', async (event) => {
       try {
         const data = JSON.parse(event.data as string);
-        // Reserved for future chat-related client messages.
-        // Unknown types are ignored on purpose.
         void data;
       } catch {}
     });
@@ -181,9 +169,6 @@ export class Authentication extends DurableObject {
       }
     }
   }
-
-  // No alarm() here. Alarms belonged to the old P2P missed-call timer.
-  // Meets mode has no ringing, so there is nothing to expire.
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
