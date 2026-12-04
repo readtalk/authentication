@@ -122,11 +122,6 @@ export class Authentication extends DurableObject {
 
       `, userId).toArray();
 
-      // Return roles per member so the frontend can tell
-      // admin / moderator / member apart.
-      // The frontend decides the display label:
-      // an admin inside the Communities tab is shown as super admin.
-      // The backend never stores a super_admin role.
 
       const formatted = chats.map((ch: any) => {
 
@@ -220,8 +215,7 @@ export class Authentication extends DurableObject {
       );
 
 
-      // Moderators are picked by the creator at creation time.
-      // Used by Communities. Empty for a normal group or a DM.
+      
 
       const moderatorSet = new Set(
 
