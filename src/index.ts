@@ -574,9 +574,9 @@ export default {
 				primary: "#000000",
 				favicon: "https://raw.githubusercontent.com/readtalk/asean/refs/heads/main/public/favicon.ico",
 				logo: {
-					dark: "https://raw.githubusercontent.com/readtalk/global/refs/heads/main/public/logo-dark.png",
+					dark: "https://pub-9288da791e4241b3a1c4c6ff883eaff5.r2.dev/upload/7d8db343-cb17-4453-9b0f-0f327bcb283a-1000093818.png",
 					light:
-						"https://raw.githubusercontent.com/readtalk/global/refs/heads/main/public/logo-dark.png",
+						"https://pub-9288da791e4241b3a1c4c6ff883eaff5.r2.dev/upload/7d8db343-cb17-4453-9b0f-0f327bcb283a-1000093818.png",
 				},
 			},
 			success: async (ctx, value) => {
