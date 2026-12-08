@@ -5,9 +5,15 @@ import { cors } from "hono/cors";
 // This is a thin proxy to Cloudflare Calls (SFU + TURN).
 // It only handles: credentials, session, tracks, renegotiate.
 // It does NOT handle telephone-style calls: no create / accept /
-// decline / end, no ringing, no call history. The mirror flow is:
-// POST /call/session -> POST /call/tracks -> connected.
-// Ending a mirror is local: close the PeerConnection, no server call.
+// decline / end, no ringing, no call history. Ringing + roomState
+// hidup di auth.ts (DATA_DO /ws), bukan di sini.
+// Ada 2 mode di file ini:
+//  - Mirror: POST /call/session -> POST /call/tracks (local) -> pull diri sendiri.
+//  - Remote-mirror (/call/@B): POST /call/session -> POST /call/tracks
+//    (local + remote) -> pull track lawan dari CALL_ROOM_STATE.
+// Ending a mirror / call is local: close the PeerConnection, no server call.
+// Penyesuaian: file ini gak diubah logikanya, cuma ditegasin biar
+// frontend bisa kirim track remote (location: 'remote') + roomId.
 export class CallHandler {
   private app: Hono = new Hono();
   private env: any;
@@ -111,7 +117,11 @@ export class CallHandler {
     });
 
     // Push local tracks + pull remote tracks in one SFU session.
-    // This is the mirror: push your own camera, pull it back from the SFU.
+    // Mirror: push kamera sendiri, pull balik dari SFU (location: 'local').
+    // Remote-mirror (/call/@B): push kamera sendiri + pull track lawan
+    // (location: 'remote', sessionId: sessionId lawan, trackName: trackName lawan).
+    // sessionId + trackName lawan didapat dari CALL_ROOM_STATE di auth.ts.
+    // roomId / callId cuma penanda (/call/@B), diterusin apa adanya, gak dipake CF.
     this.app.post("/call/tracks", async (c) => {
       const userId = this.requireUser(c);
       if (!userId) return c.json({ success: false, error: "Unauthorized" }, 401);
@@ -122,9 +132,18 @@ export class CallHandler {
         const sessionId = body.sessionId;
         const tracks = body.tracks || [];
         const sdp = body.sdp || body.sessionDescription?.sdp || null;
+        const roomId = body.roomId || body.callId || null;
         if (!sessionId || !tracks.length) {
           return c.json({ success: false, error: "sessionId and tracks required" }, 400);
         }
+        // Penyesuaian /call/@B: track remote wajib bawa sessionId + trackName lawan.
+        // Klo gak ada, CF bakal nolak, jadi gagal cepet di sini biar ketauan.
+        for (const t of tracks) {
+          if (t?.location === 'remote' && (!t.sessionId || !t.trackName)) {
+            return c.json({ success: false, error: "remote track requires sessionId and trackName" }, 400);
+          }
+        }
+        void roomId;
         const cfBody: any = { tracks };
         if (sdp) cfBody.sessionDescription = { type: "offer", sdp };
         const res = await fetch(
