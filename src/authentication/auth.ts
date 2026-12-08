@@ -12,11 +12,6 @@ export class Authentication extends DurableObject {
 
   public connections = new Map<string, WebSocket>();
 
-  // Penyesuaian Call: /call/@B
-  // roomId = /call/@B  ->  map userId -> info (joined, sessionId, trackName)
-  // Ini roomState-nya Meets, versi khusus seseorang.
-  public callRooms = new Map<string, Map<string, any>>();
-
   private env: any;
 
 
@@ -282,99 +277,6 @@ export class Authentication extends DurableObject {
   }
 
 
-  // Penyesuaian Call: kirim ke 1 user doank, bukan broadcast.
-  // Dipake buat ringing: A -> B doank.
-  private sendToUser(targetUserId: string, payload: any) {
-    const socket = this.connections.get(targetUserId);
-    if (!socket || socket.readyState !== 1) return false;
-    try {
-      socket.send(JSON.stringify(payload));
-      return true;
-    } catch {
-      this.connections.delete(targetUserId);
-      return false;
-    }
-  }
-
-  // Penyesuaian Call: broadcast roomState ke anggota room yang sama doank.
-  // roomId = /call/@B. Anggota-nya cuma A + B.
-  private broadcastCallRoom(roomId: string) {
-    const members = this.callRooms.get(roomId);
-    if (!members) return;
-    const roomState = {
-      type: 'CALL_ROOM_STATE',
-      roomId,
-      members: Array.from(members.entries()).map(([userId, info]) => ({ userId, ...info })),
-    };
-    for (const userId of members.keys()) {
-      this.sendToUser(userId, roomState);
-    }
-  }
-
-  // Penyesuaian Call: handle pesan signaling dari /ws.
-  // BEFORE-nya: void data (dibuang). Sekarang: diterusin ke target.
-  private handleCallMessage(fromUserId: string, data: any) {
-    if (!data || typeof data !== 'object') return;
-    const type = data.type as string;
-
-    // Ringing: A -> B doank. Payload: { type, roomId, fromUserId, toUserId, kind: 'audio'|'video' }
-    if (type === 'CALL_INCOMING' || type === 'CALL_RINGING') {
-      const toUserId = data.toUserId || data.targetUserId || data.calleeId || data.to;
-      if (!toUserId) return;
-      this.sendToUser(toUserId, { ...data, type: 'CALL_INCOMING', fromUserId, toUserId });
-      return;
-    }
-
-    // B Accept / Decline / End: B -> A doank.
-    if (type === 'CALL_ACCEPTED' || type === 'CALL_DECLINED' || type === 'CALL_ENDED' || type === 'CALL_CANCELLED') {
-      const toUserId = data.toUserId || data.targetUserId || data.callerId || data.to;
-      if (!toUserId) return;
-      this.sendToUser(toUserId, { ...data, fromUserId, toUserId });
-      return;
-    }
-
-    // Masuk room: A + B pegang roomId yang sama (/call/@B).
-    // Payload: { type: 'CALL_JOIN', roomId, sessionId?, trackName? }
-    if (type === 'CALL_JOIN') {
-      const roomId = data.roomId || data.callId;
-      if (!roomId) return;
-      if (!this.callRooms.has(roomId)) this.callRooms.set(roomId, new Map());
-      const members = this.callRooms.get(roomId)!;
-      members.set(fromUserId, {
-        joined: true,
-        sessionId: data.sessionId || null,
-        trackName: data.trackName || null,
-        kind: data.kind || null,
-      });
-      this.broadcastCallRoom(roomId);
-      return;
-    }
-
-    // Update track / session di dalem room: broadcast roomState lagi.
-    if (type === 'CALL_USER_UPDATE') {
-      const roomId = data.roomId || data.callId;
-      if (!roomId) return;
-      const members = this.callRooms.get(roomId);
-      if (!members) return;
-      const prev = members.get(fromUserId) || { joined: true };
-      members.set(fromUserId, { ...prev, ...data, userId: undefined });
-      this.broadcastCallRoom(roomId);
-      return;
-    }
-
-    // Keluar room: hapus dari room, broadcast sisanya.
-    if (type === 'CALL_LEAVE') {
-      const roomId = data.roomId || data.callId;
-      if (!roomId) return;
-      const members = this.callRooms.get(roomId);
-      if (!members) return;
-      members.delete(fromUserId);
-      if (members.size === 0) this.callRooms.delete(roomId);
-      else this.broadcastCallRoom(roomId);
-      return;
-    }
-  }
-
   public async notify(chatId: string, message: any) {
 
     const users = this.sql.exec(
@@ -434,8 +336,7 @@ export class Authentication extends DurableObject {
 
         const data = JSON.parse(event.data as string);
 
-        // Penyesuaian Call: jangan dibuang, terusin ke handleCallMessage.
-        this.handleCallMessage(userId, data);
+        void data;
 
       } catch {}
 
@@ -444,15 +345,6 @@ export class Authentication extends DurableObject {
     server.addEventListener('close', async () => {
 
       this.connections.delete(userId);
-
-      // Penyesuaian Call: keluarin dari semua room, broadcast sisanya.
-      for (const [roomId, members] of this.callRooms.entries()) {
-        if (members.has(userId)) {
-          members.delete(userId);
-          if (members.size === 0) this.callRooms.delete(roomId);
-          else this.broadcastCallRoom(roomId);
-        }
-      }
 
       await this.broadcastUserPresence(userId, false);
 
